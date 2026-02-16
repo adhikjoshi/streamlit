@@ -16,10 +16,13 @@
 
 import { screen } from "@testing-library/react"
 import { userEvent } from "@testing-library/user-event"
+import { vi } from "vitest"
 
 import { Block as BlockProto } from "@streamlit/protobuf"
 
-import { render } from "~lib/test_util"
+import { ScriptRunState } from "~lib/ScriptRunState"
+import { render, renderWithContexts } from "~lib/test_util"
+import { WidgetStateManager } from "~lib/WidgetStateManager"
 
 import Expander, { ExpanderProps } from "./Expander"
 
@@ -33,8 +36,15 @@ const getProps = (
     ...elementProps,
   }),
   isStale: false,
+  empty: false,
   ...props,
 })
+
+const createWidgetMgr = (): WidgetStateManager =>
+  new WidgetStateManager({
+    sendRerunBackMsg: vi.fn(),
+    formsDataChanged: vi.fn(),
+  })
 
 describe("Expander container", () => {
   it("renders without crashing", () => {
@@ -207,5 +217,187 @@ describe("Expander container", () => {
 
     await user.click(screen.getByText("hi"))
     expect(panel).toHaveAttribute("inert")
+  })
+})
+
+describe("widget mode (widgetMgr + element.id)", () => {
+  it("calls setBoolValue on toggle", async () => {
+    const user = userEvent.setup()
+    const widgetMgr = createWidgetMgr()
+    const setBoolValueSpy = vi.spyOn(widgetMgr, "setBoolValue")
+    const props = getProps(
+      { expanded: false, id: "expander-123" },
+      { widgetMgr, fragmentId: "frag-1" }
+    )
+
+    render(
+      <Expander {...props}>
+        <div>test</div>
+      </Expander>
+    )
+
+    await user.click(screen.getByText("hi"))
+
+    expect(setBoolValueSpy).toHaveBeenCalledWith(
+      { id: "expander-123" },
+      true,
+      { fromUi: true },
+      "frag-1"
+    )
+
+    // Non-empty widget — no loading skeleton
+    expect(screen.queryByTestId("stExpanderSkeleton")).not.toBeInTheDocument()
+  })
+
+  it("does not call setBoolValue when element.id is not set", async () => {
+    const user = userEvent.setup()
+    const widgetMgr = createWidgetMgr()
+    const setBoolValueSpy = vi.spyOn(widgetMgr, "setBoolValue")
+    // No element.id — non-widget mode (even though widgetMgr is provided)
+    const props = getProps({ expanded: false })
+
+    render(
+      <Expander {...props}>
+        <div>test</div>
+      </Expander>
+    )
+
+    await user.click(screen.getByText("hi"))
+
+    expect(setBoolValueSpy).not.toHaveBeenCalled()
+  })
+
+  it("does not enter widget mode when only blockId is set (CSS key styling)", async () => {
+    const user = userEvent.setup()
+    const widgetMgr = createWidgetMgr()
+    const setBoolValueSpy = vi.spyOn(widgetMgr, "setBoolValue")
+    // blockId set for CSS class but no element.id — should NOT be widget mode
+    const props = getProps(
+      { expanded: false },
+      { widgetMgr, blockId: "$$ID-abc123-my_expander" }
+    )
+
+    render(
+      <Expander {...props}>
+        <div>test</div>
+      </Expander>
+    )
+
+    await user.click(screen.getByText("hi"))
+
+    expect(setBoolValueSpy).not.toHaveBeenCalled()
+  })
+
+  it("shows loading skeleton when opening an empty widget expander", async () => {
+    const user = userEvent.setup()
+    const widgetMgr = createWidgetMgr()
+    const props = getProps(
+      { expanded: false, id: "expander-123" },
+      { widgetMgr, empty: true }
+    )
+
+    render(<Expander {...props} />)
+
+    await user.click(screen.getByText("hi"))
+
+    // Skeleton shown while waiting for content
+    expect(screen.getByTestId("stExpanderSkeleton")).toBeVisible()
+  })
+
+  it("does not show loading skeleton for non-widget expander", async () => {
+    const user = userEvent.setup()
+    const props = getProps({ expanded: false }, { empty: true })
+
+    render(<Expander {...props} />)
+
+    await user.click(screen.getByText("hi"))
+
+    // Non-widget mode: no skeleton even when empty
+    expect(screen.queryByTestId("stExpanderSkeleton")).not.toBeInTheDocument()
+  })
+
+  it("clears loading skeleton when content arrives", async () => {
+    const user = userEvent.setup()
+    const widgetMgr = createWidgetMgr()
+    const props = getProps(
+      { expanded: false, id: "expander-123" },
+      { widgetMgr, empty: true }
+    )
+
+    const { rerenderWithContexts } = renderWithContexts(
+      <Expander {...props} />
+    )
+
+    await user.click(screen.getByText("hi"))
+    expect(screen.getByTestId("stExpanderSkeleton")).toBeVisible()
+
+    // Content arrives (empty transitions to false)
+    rerenderWithContexts(
+      <Expander {...props} empty={false}>
+        <div>child content</div>
+      </Expander>
+    )
+
+    expect(screen.getByText("child content")).toBeVisible()
+    expect(screen.queryByTestId("stExpanderSkeleton")).not.toBeInTheDocument()
+  })
+
+  it("clears skeleton when script run completes with no content (genuinely empty)", async () => {
+    const user = userEvent.setup()
+    const widgetMgr = createWidgetMgr()
+    const props = getProps(
+      { expanded: false, id: "expander-123" },
+      { widgetMgr, empty: true }
+    )
+
+    const { rerenderWithContexts } = renderWithContexts(
+      <Expander {...props} />,
+      {
+        scriptRunContext: {
+          scriptRunState: ScriptRunState.NOT_RUNNING,
+          scriptRunId: "run-1",
+        },
+      }
+    )
+
+    await user.click(screen.getByText("hi"))
+    expect(screen.getByTestId("stExpanderSkeleton")).toBeVisible()
+
+    // Script run completes but content is still empty
+    rerenderWithContexts(<Expander {...props} />, {
+      scriptRunContext: {
+        scriptRunState: ScriptRunState.NOT_RUNNING,
+        scriptRunId: "run-2",
+      },
+    })
+
+    // Skeleton cleared — expander is genuinely empty
+    expect(screen.queryByTestId("stExpanderSkeleton")).not.toBeInTheDocument()
+  })
+
+  it("adds CSS class from blockId key", () => {
+    const props = getProps({}, { blockId: "$$ID-abc123-my_expander" })
+
+    render(
+      <Expander {...props}>
+        <div>test</div>
+      </Expander>
+    )
+
+    const expander = screen.getByTestId("stExpander")
+    expect(expander).toHaveClass("st-key-my_expander")
+  })
+
+  it("does not add CSS class when blockId is absent", () => {
+    const props = getProps()
+
+    render(
+      <Expander {...props}>
+        <div>test</div>
+      </Expander>
+    )
+
+    const expander = screen.getByTestId("stExpander")
+    expect(expander.className).not.toContain("st-key-")
   })
 })

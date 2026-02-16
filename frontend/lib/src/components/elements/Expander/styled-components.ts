@@ -127,11 +127,23 @@ interface StyledDetailsPanelProps {
    * it from browser find-in-page (Cmd+F) searches when collapsed.
    */
   inert?: "" | undefined
+  /** When true, apply a minHeight matching the loading skeleton so that
+   *  the skeleton→empty transition produces no visible height jump. */
+  isWidget?: boolean
 }
 
 export const StyledDetailsPanel = styled.div<StyledDetailsPanelProps>(
-  ({ theme }) => ({
+  ({ theme, isWidget }) => ({
     padding: theme.spacing.lg,
     borderTop: `${theme.sizes.borderWidth} solid ${theme.colors.borderColor}`,
+    // Widget expanders show a SquareSkeleton (height = fontSizes.fourXL) while
+    // waiting for content. With box-sizing: border-box (global reset), minHeight
+    // includes padding + border, so we account for both. This prevents a height
+    // jump during the gap between scriptRunState and block-tree updates.
+    // Only applied to widget expanders to avoid affecting non-widget uses
+    // (e.g. chat message expanders).
+    ...(isWidget && {
+      minHeight: `calc(${theme.fontSizes.fourXL} + 2 * ${theme.spacing.lg} + ${theme.sizes.borderWidth})`,
+    }),
   })
 )
